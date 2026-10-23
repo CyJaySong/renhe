@@ -50,6 +50,7 @@ import (
 
 var {{.PascalName}} = &{{.CamelName}}Table{}
 
+// {{.CamelName}}Table is the metadata for table {{.TableName}}.
 type {{.CamelName}}Table struct{}
 
 func (*{{.CamelName}}Table) Model() *ent.{{.PascalName}} {

@@ -23,6 +23,7 @@ type daoInternalField struct {
 type tableFileData struct {
 	Pkg              string
 	PascalName       string
+	TableName        string
 	CamelName        string
 	TableImportPath  string
 	EntityImportPath string
@@ -60,6 +61,7 @@ func generateTableFile(table, pkg, tableImportPath, entityImportPath string) str
 	data := tableFileData{
 		Pkg:              pkg,
 		PascalName:       pascal,
+		TableName:        table,
 		CamelName:        toCamelCase(pascal),
 		TableImportPath:  tableImportPath,
 		EntityImportPath: entityImportPath,
