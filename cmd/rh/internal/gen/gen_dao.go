@@ -369,6 +369,8 @@ func pgArrayElementGoType(elemUdt string) string {
 
 func toJsonCase(name, jsonCase string) string {
 	switch jsonCase {
+	case "Disable":
+		return ""
 	case "CamelLower":
 		pascal := ToPascalCase(name)
 		if len(pascal) == 0 {

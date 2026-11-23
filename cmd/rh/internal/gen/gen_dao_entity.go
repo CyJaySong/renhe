@@ -134,9 +134,10 @@ func buildBunTag(c columnInfo) string {
 		}
 	}
 
-	// SQL 类型标注
-	if sqlType := bunSQLType(c); sqlType != "" {
-		parts = append(parts, "type:"+sqlType)
+	// SQL 类型标注：全量输出规范化后的列类型；
+	// 自增列除外——显式 type 会覆盖 bun 的 serial/identity 处理
+	if dbType := columnDBType(c); dbType != "" && !c.AutoIncrement {
+		parts = append(parts, "type:"+dbType)
 	}
 
 	// NOT NULL
@@ -152,10 +153,10 @@ func buildBunTag(c columnInfo) string {
 		parts = append(parts, "nullzero")
 	}
 
-	// default
+	// default（bun tag 按逗号切分，值内含逗号会破坏解析，跳过）
 	if c.HasDefault && !c.IsPrimary {
 		defVal := cleanDefault(c.DefaultValue)
-		if defVal != "" {
+		if defVal != "" && !strings.Contains(defVal, ",") {
 			parts = append(parts, "default:"+defVal)
 		}
 	}
@@ -173,51 +174,82 @@ func buildBunTag(c columnInfo) string {
 	return strings.Join(parts, ",")
 }
 
-// bunSQLType 返回需要显式标注的 SQL 类型，无需标注时返回空串。
-func bunSQLType(c columnInfo) string {
-	switch strings.ToLower(c.DataType) {
-	case "uuid":
-		return "uuid"
-	case "jsonb":
-		return "jsonb"
-	case "json":
-		return "json"
-	case "numeric":
-		if c.NumericPrecision > 0 {
-			return fmt.Sprintf("numeric(%d,%d)", c.NumericPrecision, c.NumericScale)
-		}
-		return "numeric"
-	case "character varying":
-		if c.MaxLength > 0 {
-			return fmt.Sprintf("varchar(%d)", c.MaxLength)
-		}
-		return ""
-	case "inet":
-		return "inet"
-	case "cidr":
-		return "cidr"
-	case "macaddr":
-		return "macaddr"
-	case "interval":
-		return "interval"
-	default:
-		return ""
+// sqlTypeAlias 把 information_schema 的 data_type 短语与常见引擎内部 udt_name
+// 统一规范化为短类型名。未收录的名字原样返回，因此不绑定具体数据库。
+var sqlTypeAlias = map[string]string{
+	// SQL 标准 data_type 短语
+	"character varying":           "varchar",
+	"character":                   "char",
+	"bit varying":                 "varbit",
+	"double precision":            "float8",
+	"timestamp without time zone": "timestamp",
+	"timestamp with time zone":    "timestamptz",
+	"time without time zone":      "time",
+	"time with time zone":         "timetz",
+	// 引擎内部 udt_name（如 pg 的 int8/bool/bpchar）
+	"int2":   "smallint",
+	"int4":   "integer",
+	"int8":   "bigint",
+	"float4": "real",
+	"bool":   "boolean",
+	"bpchar": "char",
+}
+
+func canonicalSQLType(name string) string {
+	if v, ok := sqlTypeAlias[name]; ok {
+		return v
 	}
+	return name
+}
+
+// columnDBType 返回规范化后的数据库列类型，如 varchar(255)、numeric(10,2)、integer[]。
+// 基于 information_schema 标准字段推导，不限制于特定数据库。
+func columnDBType(c columnInfo) string {
+	dataType := strings.ToLower(c.DataType)
+	udtName := strings.ToLower(c.UdtName)
+
+	// 数组：data_type 为 ARRAY，或内部类型名形如 _int4
+	if dataType == "array" || strings.HasPrefix(udtName, "_") {
+		elem := strings.ToLower(c.ElementType)
+		if elem == "" {
+			elem = strings.TrimPrefix(udtName, "_")
+		}
+		return canonicalSQLType(elem) + "[]"
+	}
+
+	// data_type 无法表达实际类型时（枚举等 user-defined）回退到内部类型名
+	base := dataType
+	if base == "" || base == "user-defined" {
+		base = udtName
+	}
+	base = canonicalSQLType(base)
+
+	if c.MaxLength > 0 {
+		return fmt.Sprintf("%s(%d)", base, c.MaxLength)
+	}
+	// numeric_precision 对整型也有值（位宽），仅 decimal/numeric 族输出精度
+	if (base == "numeric" || base == "decimal") && c.NumericPrecision > 0 {
+		if c.NumericScale > 0 {
+			return fmt.Sprintf("%s(%d,%d)", base, c.NumericPrecision, c.NumericScale)
+		}
+		return fmt.Sprintf("%s(%d)", base, c.NumericPrecision)
+	}
+	return base
 }
 
 // cleanDefault 清理默认值表达式，去除类型转换后缀。
+// 保留字符串字面量引号：'u'::varchar → 'u'，使 bun 生成 DEFAULT 'u' 而非 DEFAULT u。
 func cleanDefault(raw string) string {
 	v := strings.TrimSpace(raw)
 	// 跳过 nextval 序列（已在 autoincrement 处理）
 	if strings.Contains(strings.ToLower(v), "nextval(") {
 		return ""
 	}
-	// 去除 PostgreSQL 类型转换后缀，如 'value'::text
-	if idx := strings.Index(v, "::"); idx >= 0 {
+	// 去除 PostgreSQL 类型转换后缀，如 'value'::text；
+	// 取最后一个 ::，避免字符串字面量内的 :: 被误截
+	if idx := strings.LastIndex(v, "::"); idx >= 0 {
 		v = v[:idx]
 	}
-	// 去除单引号包裹
-	v = strings.Trim(v, "'")
 	return v
 }
 

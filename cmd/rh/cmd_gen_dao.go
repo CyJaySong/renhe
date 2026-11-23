@@ -34,7 +34,8 @@ Configuration (hack/config.yaml):
           tablePath:    Table metadata sub-path relative to path (default: "model/table")
           doPath:       DO sub-path relative to path (default: "model/do")
           entityPath:   Entity sub-path relative to path (default: "model/ent")
-          jsonCase:     JSON tag naming: Snake / CamelLower / Camel (default: "Snake")
+          jsonCase:     JSON tag naming: Snake / CamelLower / Camel / Disable (default: "Snake")
+                        Disable means no json tag is generated on entity fields.
           entityFieldEx: Exclude specific fields from entity generation.
                         Format: "table.field" or "*.field" (wildcard for all tables), comma-separated.
                         Example: "user.password, *.deleted_at"

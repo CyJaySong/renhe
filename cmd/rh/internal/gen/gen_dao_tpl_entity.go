@@ -29,7 +29,7 @@ type {{.StructName}} struct {
 	bun.BaseModel ` + "`" + `bun:"table:{{.TableName}}"` + "`" + `
 
 {{- range .Fields}}
-	{{.Name}} {{.Type}} ` + "`" + `bun:"{{.BunTag}}" json:"{{.JsonTag}}"` + "`" + `{{.Comment}}
+	{{.Name}} {{.Type}} ` + "`" + `bun:"{{.BunTag}}"{{if .JsonTag}} json:"{{.JsonTag}}"{{end}}` + "`" + `{{.Comment}}
 {{- end}}
 }
 `

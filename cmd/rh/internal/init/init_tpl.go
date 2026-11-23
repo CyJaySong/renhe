@@ -113,7 +113,7 @@ const hackConfigYamlTpl = `rh:
         doPath: "model/do"
         # entity 代码输出子路径（相对于 path）
         entityPath: "model/ent"
-        # JSON 标签命名风格: Snake / CamelLower / Camel
+        # JSON 标签命名风格: Snake / CamelLower / Camel / Disable（Disable 表示不生成 json 标签）
         jsonCase: "Snake"
         # 生成 entity 时排除的字段，格式: "表名.字段名" 或 "*.字段名"，逗号分隔
         # entityFieldEx: "user.password, *.deleted_at"
