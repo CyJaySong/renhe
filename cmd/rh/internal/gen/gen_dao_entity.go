@@ -48,17 +48,27 @@ func generateEntityCode(table string, columns []columnInfo, pkg, jsonCase string
 			continue
 		}
 		goType, importPath, importAlias := resolveGoType(table, c, typeMapping, fieldMapping)
-		if goType == "time.Time" || goType == "*time.Time" {
-			data.NeedsTime = true
-		}
-		if goType == "json.RawMessage" {
-			data.NeedsJSON = true
-		}
-		if importPath != "" {
-			// 同一路径重复出现时，优先保留带别名的导入配置。
-			importItem := entityImport{Alias: importAlias, Path: importPath}
-			if exists, ok := extraImportSet[importPath]; !ok || (exists.Alias == "" && importAlias != "") {
-				extraImportSet[importPath] = importItem
+		if importPath == "" {
+			if goType == "time.Time" || goType == "*time.Time" {
+				data.NeedsTime = true
+			}
+			if goType == "json.RawMessage" {
+				data.NeedsJSON = true
+			}
+		} else {
+			switch {
+			case importPath == "time" && importAlias == "":
+				data.NeedsTime = true
+			case importPath == "encoding/json" && importAlias == "":
+				data.NeedsJSON = true
+			case importPath == "github.com/uptrace/bun" && importAlias == "":
+				// 模板中已固定导入 github.com/uptrace/bun，无需重复添加。
+			default:
+				// 同一路径重复出现时，优先保留带别名的导入配置。
+				importItem := entityImport{Alias: importAlias, Path: importPath}
+				if exists, ok := extraImportSet[importPath]; !ok || (exists.Alias == "" && importAlias != "") {
+					extraImportSet[importPath] = importItem
+				}
 			}
 		}
 
@@ -78,21 +88,13 @@ func generateEntityCode(table string, columns []columnInfo, pkg, jsonCase string
 		})
 	}
 
-	// 模板中已硬编码的 import，不再重复加入 ExtraImports
-	builtinImports := map[string]struct{}{
-		"encoding/json":          {},
-		"time":                   {},
-		"github.com/uptrace/bun": {},
-	}
 	importPaths := make([]string, 0, len(extraImportSet))
 	for imp := range extraImportSet {
 		importPaths = append(importPaths, imp)
 	}
 	sort.Strings(importPaths)
 	for _, imp := range importPaths {
-		if _, builtin := builtinImports[imp]; !builtin {
-			data.ExtraImports = append(data.ExtraImports, extraImportSet[imp])
-		}
+		data.ExtraImports = append(data.ExtraImports, extraImportSet[imp])
 	}
 
 	var buf bytes.Buffer
