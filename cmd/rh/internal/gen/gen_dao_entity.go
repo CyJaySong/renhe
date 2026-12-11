@@ -128,12 +128,14 @@ func resolveGoType(table string, c columnInfo, typeMapping, fieldMapping map[str
 func buildBunTag(c columnInfo) string {
 	parts := []string{c.Name}
 
-	// 主键（自增列直接标注 autoincrement，无需判断默认值）
+	// 主键
 	if c.IsPrimary {
 		parts = append(parts, "pk")
-		if c.AutoIncrement {
-			parts = append(parts, "autoincrement")
-		}
+	}
+
+	// 自增列
+	if c.AutoIncrement {
+		parts = append(parts, "autoincrement")
 	}
 
 	// SQL 类型标注：全量输出规范化后的列类型；
@@ -142,8 +144,8 @@ func buildBunTag(c columnInfo) string {
 		parts = append(parts, "type:"+dbType)
 	}
 
-	// NOT NULL
-	if c.IsNullable == "NO" && !c.IsPrimary {
+	// NOT NULL（pk 与 autoincrement 在 bun 内已隐含 notnull）
+	if c.IsNullable == "NO" && !c.IsPrimary && !c.AutoIncrement {
 		parts = append(parts, "notnull")
 	}
 
@@ -156,7 +158,7 @@ func buildBunTag(c columnInfo) string {
 	}
 
 	// default（bun tag 按逗号切分，值内含逗号会破坏解析，跳过）
-	if c.HasDefault && !c.IsPrimary {
+	if c.HasDefault && !c.IsPrimary && !c.AutoIncrement {
 		defVal := cleanDefault(c.DefaultValue)
 		if defVal != "" && !strings.Contains(defVal, ",") {
 			parts = append(parts, "default:"+defVal)
