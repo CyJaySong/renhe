@@ -51,6 +51,15 @@ type DB struct {
 // newDB 根据配置创建主库和从库实例，并启动后台健康检查（主库 + 从库）。
 // Open 失败才返回 error；Ping 失败仅告警，实例仍保留。
 func newDB(name string, cfg Config) (*DB, error) {
+	cfg.DSN = ensureDefaultQueryExecMode(cfg.DSN)
+	if len(cfg.SlaveDSN) > 0 {
+		slaves := make([]string, len(cfg.SlaveDSN))
+		for i, s := range cfg.SlaveDSN {
+			slaves[i] = ensureDefaultQueryExecMode(s)
+		}
+		cfg.SlaveDSN = slaves
+	}
+
 	bunQueryHookForLog := rlog.Log().BunQueryHook(cfg.slowQueryThreshold())
 	bunOtelHook := bunotel.NewQueryHook(bunotel.WithDBName(name))
 	pingTO := cfg.pingTimeout()

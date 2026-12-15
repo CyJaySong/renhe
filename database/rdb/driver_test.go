@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -70,4 +71,77 @@ func TestOpenSqlDB_SoftPingKeepsInstance(t *testing.T) {
 		t.Fatal("expected pingWarn on soft fail")
 	}
 	_ = db.Close()
+}
+
+func TestEnsureDefaultQueryExecMode(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       string
+		wantMode pgx.QueryExecMode
+		wantSub  string
+	}{
+		{
+			name:     "uri without query",
+			in:       "postgres://u:p@127.0.0.1:5432/db",
+			wantMode: pgx.QueryExecModeExec,
+			wantSub:  "?default_query_exec_mode=exec",
+		},
+		{
+			name:     "uri with existing query",
+			in:       "postgres://u:p@127.0.0.1:5432/db?sslmode=disable&timezone=Asia/Shanghai",
+			wantMode: pgx.QueryExecModeExec,
+			wantSub:  "&default_query_exec_mode=exec",
+		},
+		{
+			name:     "postgresql scheme",
+			in:       "postgresql://u:p@127.0.0.1:5432/db?sslmode=disable",
+			wantMode: pgx.QueryExecModeExec,
+			wantSub:  "&default_query_exec_mode=exec",
+		},
+		{
+			name:     "uri already specifies cache_statement",
+			in:       "postgres://u:p@127.0.0.1:5432/db?default_query_exec_mode=cache_statement",
+			wantMode: pgx.QueryExecModeCacheStatement,
+		},
+		{
+			name:     "uri already specifies exec",
+			in:       "postgres://u:p@127.0.0.1:5432/db?sslmode=disable&default_query_exec_mode=exec",
+			wantMode: pgx.QueryExecModeExec,
+		},
+		{
+			name:     "kv without mode",
+			in:       "host=127.0.0.1 port=5432 user=postgres dbname=test sslmode=disable",
+			wantMode: pgx.QueryExecModeExec,
+			wantSub:  " default_query_exec_mode=exec",
+		},
+		{
+			name:     "kv already specifies describe_exec",
+			in:       "host=127.0.0.1 port=5432 user=postgres dbname=test default_query_exec_mode=describe_exec",
+			wantMode: pgx.QueryExecModeDescribeExec,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ensureDefaultQueryExecMode(tc.in)
+			if tc.wantSub != "" && !strings.Contains(got, tc.wantSub) {
+				t.Fatalf("got %q, want substring %q", got, tc.wantSub)
+			}
+			// 幂等性验证：重复调用结果完全一致
+			if got2 := ensureDefaultQueryExecMode(got); got2 != got {
+				t.Fatalf("not idempotent: first=%q second=%q", got, got2)
+			}
+			cfg, err := pgx.ParseConfig(got)
+			if err != nil {
+				t.Fatalf("pgx.ParseConfig(%q) failed: %v", got, err)
+			}
+			if cfg.DefaultQueryExecMode != tc.wantMode {
+				t.Fatalf("DefaultQueryExecMode=%v, want %v (dsn=%q)", cfg.DefaultQueryExecMode, tc.wantMode, got)
+			}
+		})
+	}
+
+	if got := ensureDefaultQueryExecMode(""); got != "" {
+		t.Fatalf("empty dsn mutated to %q", got)
+	}
 }
