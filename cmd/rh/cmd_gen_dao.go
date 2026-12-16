@@ -40,14 +40,15 @@ Configuration (hack/config.yaml):
                         Format: "table.field" or "*.field" (wildcard for all tables), comma-separated.
                         Example: "user.password, *.deleted_at"
           typeMapping:  Map DB column types to custom Go types globally.
-                        Each key is a DB type name (e.g. numeric, jsonb).
+                        Each key is a DB type name (e.g. numeric, jsonb, date, time).
                         Value has "type" (Go type), optional "import" (package path),
-                        and optional "pkgAs" (import alias).
+                        optional "pkgAs" (import alias), and optional "nullablePtr" (bool,
+                        prepend "*" automatically when the DB column allows NULL).
                         Example:
-                          numeric:
-                            type: "decimal.Decimal"
-                            import: "github.com/shopspring/decimal"
-                            pkgAs: "decimalx"
+                          date:
+                            type: "xtime.DATE"
+                            import: "example/internal/common/xtime"
+                            nullablePtr: true
           fieldMapping: Map specific table.column to custom Go types (higher priority than typeMapping).
                         Each key is "table_name.column_name".
                         Value has "type" (Go type), optional "import" (package path),
@@ -112,13 +113,23 @@ func runGenDao(cmd *cobra.Command, args []string) error {
 		if len(dc.TypeMapping) > 0 {
 			genCfg.TypeMapping = make(map[string]gen.TypeMappingItem, len(dc.TypeMapping))
 			for k, v := range dc.TypeMapping {
-				genCfg.TypeMapping[k] = gen.TypeMappingItem{Type: v.Type, Import: v.Import, PkgAs: v.PkgAs}
+				genCfg.TypeMapping[k] = gen.TypeMappingItem{
+					Type:        v.Type,
+					Import:      v.Import,
+					PkgAs:       v.PkgAs,
+					NullablePtr: v.NullablePtr,
+				}
 			}
 		}
 		if len(dc.FieldMapping) > 0 {
 			genCfg.FieldMapping = make(map[string]gen.TypeMappingItem, len(dc.FieldMapping))
 			for k, v := range dc.FieldMapping {
-				genCfg.FieldMapping[k] = gen.TypeMappingItem{Type: v.Type, Import: v.Import, PkgAs: v.PkgAs}
+				genCfg.FieldMapping[k] = gen.TypeMappingItem{
+					Type:        v.Type,
+					Import:      v.Import,
+					PkgAs:       v.PkgAs,
+					NullablePtr: v.NullablePtr,
+				}
 			}
 		}
 

@@ -29,9 +29,10 @@ type GenServiceConfig struct {
 
 // TypeMappingItem 类型映射项，配置数据库字段类型或具体字段对应的 Go 类型。
 type TypeMappingItem struct {
-	Type   string `yaml:"type"`   // Go 类型名，如 decimal.Decimal
-	Import string `yaml:"import"` // 需要导入的包路径，如 github.com/shopspring/decimal
-	PkgAs  string `yaml:"pkgAs"`  // 导入包别名，如 decimalx
+	Type        string `yaml:"type"`        // Go 类型名，如 decimal.Decimal
+	Import      string `yaml:"import"`      // 需要导入的包路径，如 github.com/shopspring/decimal
+	PkgAs       string `yaml:"pkgAs"`       // 导入包别名，如 decimalx
+	NullablePtr bool   `yaml:"nullablePtr"` // 数据库列允许 NULL 时是否自动映射为指针类型（*T）
 }
 
 type GenDaoConfig struct {

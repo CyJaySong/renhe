@@ -109,19 +109,49 @@ func resolveGoType(table string, c columnInfo, typeMapping, fieldMapping map[str
 	if fieldMapping != nil {
 		key := table + "." + c.Name
 		if m, ok := fieldMapping[key]; ok {
-			return m.Type, m.Import, m.PkgAs
+			return applyNullablePtr(m.Type, m.NullablePtr, c.IsNullable == "YES"), m.Import, m.PkgAs
 		}
 	}
 	// 2. typeMapping: 按数据库类型名匹配（同时检查 data_type 和 udt_name）
 	if typeMapping != nil {
 		for _, typeName := range []string{strings.ToLower(c.DataType), strings.ToLower(c.UdtName)} {
 			if m, ok := typeMapping[typeName]; ok {
-				return m.Type, m.Import, m.PkgAs
+				return applyNullablePtr(m.Type, m.NullablePtr, c.IsNullable == "YES"), m.Import, m.PkgAs
 			}
 		}
 	}
 	// 3. 默认推导
 	return pgTypeToGo(c), "", ""
+}
+
+// applyNullablePtr 在配置开启 NullablePtr 且列可空时，自动将值类型包装为指针类型；
+// 已经是指针/切片/map/接口或 json.RawMessage 的类型保持原样。
+func applyNullablePtr(goType string, nullablePtr, isNullable bool) string {
+	if !nullablePtr || !isNullable || goType == "" {
+		return goType
+	}
+	if strings.HasPrefix(goType, "*") ||
+		strings.HasPrefix(goType, "[]") ||
+		strings.HasPrefix(goType, "map[") ||
+		goType == "any" ||
+		goType == "interface{}" ||
+		goType == "json.RawMessage" {
+		return goType
+	}
+	return "*" + goType
+}
+
+// isTimestampColumn 判断数据库列是否为时间戳类型（timestamp / timestamptz）。
+func isTimestampColumn(c columnInfo) bool {
+	switch strings.ToLower(c.DataType) {
+	case "timestamp without time zone", "timestamp with time zone", "timestamp", "timestamptz":
+		return true
+	}
+	switch strings.ToLower(c.UdtName) {
+	case "timestamp", "timestamptz":
+		return true
+	}
+	return false
 }
 
 // buildBunTag 根据列元信息生成 bun struct tag 值。
@@ -151,10 +181,16 @@ func buildBunTag(c columnInfo) string {
 
 	// unique（从约束查询更好，这里先跳过，用户可手动加）
 
-	// nullzero: 时间类型、有默认值的非主键字段
-	goType := pgTypeToGo(c)
-	if goType == "time.Time" || goType == "*time.Time" {
-		parts = append(parts, "nullzero")
+	// 审计时间列：仅 created_at 与 updated_at 带 nullzero（配合无表默认值实现漏赋值 fail-fast）；
+	// created_at 额外带 skipupdate，避免整 struct UPDATE 时误覆写创建时间。
+	isTS := isTimestampColumn(c)
+	if isTS {
+		switch c.Name {
+		case "created_at":
+			parts = append(parts, "nullzero", "skipupdate")
+		case "updated_at":
+			parts = append(parts, "nullzero")
+		}
 	}
 
 	// default（bun tag 按逗号切分，值内含逗号会破坏解析，跳过）
@@ -165,8 +201,8 @@ func buildBunTag(c columnInfo) string {
 		}
 	}
 
-	// soft_delete: 名为 deleted_at 的时间列
-	if c.Name == "deleted_at" && (goType == "time.Time" || goType == "*time.Time") {
+	// soft_delete: 名为 deleted_at 的时间戳列（可空指针本身由 go-bun 按 nil 处理，无需 nullzero）
+	if c.Name == "deleted_at" && isTS {
 		parts = append(parts, "soft_delete")
 	}
 
@@ -253,6 +289,11 @@ func cleanDefault(raw string) string {
 	// 取最后一个 ::，避免字符串字面量内的 :: 被误截
 	if idx := strings.LastIndex(v, "::"); idx >= 0 {
 		v = v[:idx]
+	}
+	v = strings.TrimSpace(v)
+	// 显式 DEFAULT NULL 与未设置默认值等价，跳过不输出 default:NULL
+	if strings.EqualFold(v, "NULL") {
+		return ""
 	}
 	return v
 }

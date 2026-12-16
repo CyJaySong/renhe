@@ -14,9 +14,10 @@ import (
 
 // TypeMappingItem 类型映射配置项。
 type TypeMappingItem struct {
-	Type   string // Go 类型名，如 decimal.Decimal
-	Import string // 需要导入的包路径
-	PkgAs  string // 导入包别名，如 decimalx
+	Type        string // Go 类型名，如 decimal.Decimal
+	Import      string // 需要导入的包路径
+	PkgAs       string // 导入包别名，如 decimalx
+	NullablePtr bool   // 数据库列允许 NULL 时是否自动转为指针类型（*T）
 }
 
 type DaoConfig struct {
