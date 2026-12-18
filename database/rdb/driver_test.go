@@ -145,3 +145,203 @@ func TestEnsureDefaultQueryExecMode(t *testing.T) {
 		t.Fatalf("empty dsn mutated to %q", got)
 	}
 }
+
+func assertPGXTimezone(t *testing.T, dsn, wantTZ string) {
+	t.Helper()
+	t.Setenv("PGTZ", "")
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("pgx.ParseConfig(%q) failed: %v", dsn, err)
+	}
+	var matchedKeys []string
+	var gotVal string
+	for k, v := range cfg.RuntimeParams {
+		if strings.EqualFold(k, "timezone") {
+			matchedKeys = append(matchedKeys, k)
+			gotVal = v
+		}
+	}
+	if wantTZ == "" {
+		if len(matchedKeys) != 0 {
+			t.Fatalf("expected no timezone param in %q, got keys=%v val=%q", dsn, matchedKeys, gotVal)
+		}
+		return
+	}
+	if len(matchedKeys) != 1 || matchedKeys[0] != "timezone" {
+		t.Fatalf("expected single canonical key \"timezone\" in %q, got keys=%v", dsn, matchedKeys)
+	}
+	if gotVal != wantTZ {
+		t.Fatalf("pgx RuntimeParams[timezone]=%q, want %q (dsn=%q)", gotVal, wantTZ, dsn)
+	}
+}
+
+func TestExtractDSNTimezone(t *testing.T) {
+	tests := []struct {
+		name string
+		dsn  string
+		want string
+	}{
+		{
+			name: "uri lowercase timezone",
+			dsn:  "postgres://u:p@127.0.0.1:5432/db?sslmode=disable&timezone=Asia/Shanghai",
+			want: "Asia/Shanghai",
+		},
+		{
+			name: "uri mixed-case TimeZone",
+			dsn:  "postgresql://u:p@127.0.0.1:5432/db?TimeZone=Asia%2FShanghai",
+			want: "Asia/Shanghai",
+		},
+		{
+			name: "uri offset timezone",
+			dsn:  "postgres://u:p@127.0.0.1:5432/db?timezone=%2B08%3A00",
+			want: "+08:00",
+		},
+		{
+			name: "uri duplicate timezone last wins",
+			dsn:  "postgres://u:p@127.0.0.1:5432/db?timezone=UTC&TimeZone=Asia/Shanghai",
+			want: "Asia/Shanghai",
+		},
+		{
+			name: "uri without timezone",
+			dsn:  "postgres://u:p@127.0.0.1:5432/db?sslmode=disable",
+			want: "",
+		},
+		{
+			name: "kv unquoted timezone",
+			dsn:  "host=127.0.0.1 port=5432 user=postgres dbname=test timezone=Asia/Shanghai",
+			want: "Asia/Shanghai",
+		},
+		{
+			name: "kv quoted mixed-case TimeZone",
+			dsn:  "host=127.0.0.1 port=5432 TimeZone='Asia/Shanghai' sslmode=disable",
+			want: "Asia/Shanghai",
+		},
+		{
+			name: "empty dsn",
+			dsn:  "",
+			want: "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractDSNTimezone(tc.dsn); got != tc.want {
+				t.Fatalf("extractDSNTimezone(%q) = %q, want %q", tc.dsn, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyDSNTimezone(t *testing.T) {
+	tests := []struct {
+		name   string
+		dsn    string
+		tz     string
+		wantTZ string
+	}{
+		{
+			name:   "uri without query",
+			dsn:    "postgres://u:p@127.0.0.1:5432/db",
+			tz:     "Asia/Shanghai",
+			wantTZ: "Asia/Shanghai",
+		},
+		{
+			name:   "uri overrides existing mixed-case TimeZone",
+			dsn:    "postgres://u:p@127.0.0.1:5432/db?sslmode=disable&TimeZone=UTC&timezone=America/New_York",
+			tz:     "Asia/Shanghai",
+			wantTZ: "Asia/Shanghai",
+		},
+		{
+			name:   "uri offset timezone preserves plus sign",
+			dsn:    "postgres://u:p@127.0.0.1:5432/db?sslmode=disable",
+			tz:     "+08:00",
+			wantTZ: "+08:00",
+		},
+		{
+			name:   "kv adds timezone",
+			dsn:    "host=127.0.0.1 port=5432 user=postgres dbname=test sslmode=disable",
+			tz:     "Asia/Shanghai",
+			wantTZ: "Asia/Shanghai",
+		},
+		{
+			name:   "kv overrides quoted TimeZone",
+			dsn:    "host=127.0.0.1 port=5432 TimeZone='UTC' dbname=test timezone=America/New_York",
+			tz:     "Asia/Shanghai",
+			wantTZ: "Asia/Shanghai",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := applyDSNTimezone(tc.dsn, tc.tz)
+			if got2 := applyDSNTimezone(got, tc.tz); got2 != got {
+				t.Fatalf("not idempotent: first=%q second=%q", got, got2)
+			}
+			assertPGXTimezone(t, got, tc.wantTZ)
+		})
+	}
+}
+
+func TestNormalizeDBConfig_Timezone(t *testing.T) {
+	t.Run("显式配置Timezone同时覆盖主从DSN", func(t *testing.T) {
+		in := Config{
+			Timezone: "Asia/Shanghai",
+			DSN:      "postgres://u:p@127.0.0.1:5432/db?sslmode=disable&timezone=UTC",
+			SlaveDSN: []string{
+				"postgres://u:p@127.0.0.1:5433/db?sslmode=disable",
+				"postgres://u:p@127.0.0.1:5434/db?sslmode=disable&TimeZone=America/New_York",
+				"host=127.0.0.1 port=5435 user=u dbname=db timezone=UTC",
+			},
+		}
+		got := normalizeDBConfig(in)
+		assertPGXTimezone(t, got.DSN, "Asia/Shanghai")
+		for i, s := range got.SlaveDSN {
+			assertPGXTimezone(t, s, "Asia/Shanghai")
+			if s == in.SlaveDSN[i] {
+				t.Fatalf("expected slave[%d] normalized, unchanged: %q", i, s)
+			}
+		}
+		// 幂等性
+		got2 := normalizeDBConfig(got)
+		if got2.DSN != got.DSN || strings.Join(got2.SlaveDSN, "|") != strings.Join(got.SlaveDSN, "|") {
+			t.Fatalf("normalizeDBConfig not idempotent:\nfirst=%+v\nsecond=%+v", got, got2)
+		}
+	})
+
+	t.Run("未配置Timezone时从库强制复用主库DSN时区", func(t *testing.T) {
+		in := Config{
+			DSN: "postgres://u:p@127.0.0.1:5432/db?sslmode=disable&timezone=Asia/Shanghai",
+			SlaveDSN: []string{
+				"postgres://u:p@127.0.0.1:5433/db?sslmode=disable",
+				"postgres://u:p@127.0.0.1:5434/db?sslmode=disable&timezone=UTC",
+				"host=127.0.0.1 port=5435 user=u dbname=db TimeZone='America/New_York'",
+			},
+		}
+		got := normalizeDBConfig(in)
+		assertPGXTimezone(t, got.DSN, "Asia/Shanghai")
+		for _, s := range got.SlaveDSN {
+			assertPGXTimezone(t, s, "Asia/Shanghai")
+		}
+	})
+
+	t.Run("未配置Timezone且主库为KV格式时区仍强制同步到URI从库", func(t *testing.T) {
+		in := Config{
+			DSN: "host=127.0.0.1 port=5432 user=u dbname=db TimeZone='Asia/Shanghai'",
+			SlaveDSN: []string{
+				"postgres://u:p@127.0.0.1:5433/db?sslmode=disable&timezone=UTC",
+			},
+		}
+		got := normalizeDBConfig(in)
+		assertPGXTimezone(t, got.SlaveDSN[0], "Asia/Shanghai")
+	})
+
+	t.Run("均未配置时区时不强行注入默认时区", func(t *testing.T) {
+		in := Config{
+			DSN: "postgres://u:p@127.0.0.1:5432/db?sslmode=disable",
+			SlaveDSN: []string{
+				"postgres://u:p@127.0.0.1:5433/db?sslmode=disable",
+			},
+		}
+		got := normalizeDBConfig(in)
+		assertPGXTimezone(t, got.DSN, "")
+		assertPGXTimezone(t, got.SlaveDSN[0], "")
+	})
+}

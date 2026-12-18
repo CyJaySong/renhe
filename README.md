@@ -60,6 +60,7 @@ httpSrv:
 database:
   default:
     dsn: "postgres://user:pass@127.0.0.1:5432/dbname?sslmode=disable"
+    # timezone: "Asia/Shanghai"  # 会话时区（同步作用于主从；未配置时从库强制复用主库 DSN 的 timezone）
     maxOpenConns: 25
     maxIdleConns: 5
     connMaxLifetime: "1h"

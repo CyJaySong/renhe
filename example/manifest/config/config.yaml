@@ -11,6 +11,7 @@ database:
     connMaxIdleTime: "30m"
     # 数据库连接 DSN（启动时会 Ping）
     dsn: "postgres://postgres:your_password@127.0.0.1:5432/test?sslmode=disable"
+    # timezone: "Asia/Shanghai"  # 会话时区（同时应用到主库与全部从库；未配置时从库自动继承主库 DSN 的 timezone）
     # slowQueryThreshold: "5s"  # 慢查询阈值；负数关闭慢查询标记
     # healthCheckInterval: "5s"  # 主从健康检查间隔
     # pingTimeout: "3s"          # 启动软 Ping / 健康检查超时

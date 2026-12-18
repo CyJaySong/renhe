@@ -22,11 +22,14 @@ type poolConfig struct {
 	ConnMaxIdleTime time.Duration `yaml:"connMaxIdleTime"`
 }
 
-// Config 数据库配置，包含主库 DSN、从库 DSN 列表和连接池参数。
+// Config 数据库配置，包含主库 DSN、从库 DSN 列表、会话时区和连接池参数。
 type Config struct {
 	Pool     poolConfig `yaml:",squash"`
 	DSN      string     `yaml:"dsn"`
 	SlaveDSN []string   `yaml:"slave"`
+	// Timezone 会话时区（如 "Asia/Shanghai"）；非空时强制应用到主库与全部从库连接（覆盖 DSN 原值）；
+	// 为空时保留主库 DSN 原配置，若主库 DSN 包含 timezone 则强制同步到全部从库连接。
+	Timezone string `yaml:"timezone"`
 	// SlowQueryThreshold 慢查询阈值；0 表示默认 5s；负数表示关闭慢查询标记。
 	SlowQueryThreshold time.Duration `yaml:"slowQueryThreshold"`
 	// HealthCheckInterval 主从健康检查间隔；0 表示默认 5s。

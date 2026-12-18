@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,17 +49,38 @@ type DB struct {
 	closeOnce     sync.Once
 }
 
-// newDB 根据配置创建主库和从库实例，并启动后台健康检查（主库 + 从库）。
-// Open 失败才返回 error；Ping 失败仅告警，实例仍保留。
-func newDB(name string, cfg Config) (*DB, error) {
+// normalizeDBConfig 规范化主从 DSN：
+//  1. 补齐 default_query_exec_mode=exec（若 DSN 未显式指定）；
+//  2. 时区同步：若配置了 cfg.Timezone，则强制写入主库与全部从库 DSN（覆盖原有 timezone）；
+//     若 cfg.Timezone 为空，则保留主库 DSN 原配置，并在主库 DSN 含 timezone 时强制同步到全部从库 DSN，
+//     确保读写分离主从会话时区严格一致。
+func normalizeDBConfig(cfg Config) Config {
 	cfg.DSN = ensureDefaultQueryExecMode(cfg.DSN)
+	effectiveTZ := strings.TrimSpace(cfg.Timezone)
+	if effectiveTZ != "" {
+		cfg.Timezone = effectiveTZ
+		cfg.DSN = applyDSNTimezone(cfg.DSN, effectiveTZ)
+	} else {
+		effectiveTZ = extractDSNTimezone(cfg.DSN)
+	}
 	if len(cfg.SlaveDSN) > 0 {
 		slaves := make([]string, len(cfg.SlaveDSN))
 		for i, s := range cfg.SlaveDSN {
-			slaves[i] = ensureDefaultQueryExecMode(s)
+			s = ensureDefaultQueryExecMode(s)
+			if effectiveTZ != "" {
+				s = applyDSNTimezone(s, effectiveTZ)
+			}
+			slaves[i] = s
 		}
 		cfg.SlaveDSN = slaves
 	}
+	return cfg
+}
+
+// newDB 根据配置创建主库和从库实例，并启动后台健康检查（主库 + 从库）。
+// Open 失败才返回 error；Ping 失败仅告警，实例仍保留。
+func newDB(name string, cfg Config) (*DB, error) {
+	cfg = normalizeDBConfig(cfg)
 
 	bunQueryHookForLog := rlog.Log().BunQueryHook(cfg.slowQueryThreshold())
 	bunOtelHook := bunotel.NewQueryHook(bunotel.WithDBName(name))
