@@ -3,14 +3,18 @@ package rdb
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cyjaysong/renhe/os/rctx"
 	"github.com/cyjaysong/renhe/os/rlog"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 const (
@@ -248,13 +252,150 @@ func formatKVValue(v string) string {
 	return "'" + escaped + "'"
 }
 
-// openSqlDB 使用 pgx 打开连接并应用连接池。
-// Open 失败才返回 error；Ping 软失败只告警，仍返回 *sql.DB。
-func openSqlDB(dsn string, p poolConfig, logLabel string, pingTimeout time.Duration) (sqlDb *sql.DB, err error) {
-	dsn = ensureDefaultQueryExecMode(dsn)
-	if sqlDb, err = sql.Open("pgx", dsn); err != nil {
+// resolveConnTimezone 从 DSN 与 pgx 解析后的 RuntimeParams（含 PGTZ）提取有效会话时区名称。
+func resolveConnTimezone(dsn string, cfg *pgx.ConnConfig) string {
+	if tz := extractDSNTimezone(dsn); tz != "" {
+		return tz
+	}
+	if cfg == nil {
+		return ""
+	}
+	for k, v := range cfg.RuntimeParams {
+		if strings.EqualFold(k, timezoneKey) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// parseScanLocation 将 PostgreSQL 会话 timezone 配置解析为 Go *time.Location，供 pgx Codec ScanLocation 使用。
+// 支持空串（返回 nil 表示保持 pgx 默认行为）、IANA 名称（如 Asia/Shanghai、UTC）、localtime 及 ISO 偏移（如 +08:00、-05:30、+08）。
+func parseScanLocation(tz string) (*time.Location, error) {
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		return nil, nil
+	}
+	if strings.EqualFold(tz, "localtime") {
+		return time.Local, nil
+	}
+	if strings.EqualFold(tz, "utc") {
+		return time.UTC, nil
+	}
+	if tz[0] == '+' || tz[0] == '-' {
+		return parseFixedOffsetLocation(tz)
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, fmt.Errorf("rdb: invalid timezone %q: %w", tz, err)
+	}
+	return loc, nil
+}
+
+// parseFixedOffsetLocation 解析 ±HH、±HH:MM 或 ±HH:MM:SS 固定偏移为 *time.Location。
+func parseFixedOffsetLocation(tz string) (*time.Location, error) {
+	sign := 1
+	if tz[0] == '-' {
+		sign = -1
+	}
+	parts := strings.Split(tz[1:], ":")
+	if len(parts) < 1 || len(parts) > 3 {
+		return nil, fmt.Errorf("rdb: invalid timezone offset %q", tz)
+	}
+	parseTwoDigits := func(s string) (int, bool) {
+		if len(s) != 2 || s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' {
+			return 0, false
+		}
+		v, err := strconv.Atoi(s)
+		return v, err == nil
+	}
+	hours, ok := parseTwoDigits(parts[0])
+	if !ok || hours > 15 {
+		return nil, fmt.Errorf("rdb: invalid timezone offset %q", tz)
+	}
+	var mins, secs int
+	if len(parts) >= 2 {
+		if mins, ok = parseTwoDigits(parts[1]); !ok || mins >= 60 {
+			return nil, fmt.Errorf("rdb: invalid timezone offset %q", tz)
+		}
+	}
+	if len(parts) == 3 {
+		if secs, ok = parseTwoDigits(parts[2]); !ok || secs >= 60 {
+			return nil, fmt.Errorf("rdb: invalid timezone offset %q", tz)
+		}
+	}
+	return time.FixedZone(tz, sign*(hours*3600+mins*60+secs)), nil
+}
+
+// registerTimestampScanLocation 在单连接的 pgtype.Map 上统一绑定 timestamp/timestamptz 及衍生数组/范围类型的 ScanLocation，
+// 确保无时区 TIMESTAMP 按会话时区墙钟解码（不误作 UTC），TIMESTAMPTZ 解码时区亦与会话时区严格一致（不依赖进程 time.Local）。
+func registerTimestampScanLocation(m *pgtype.Map, loc *time.Location) {
+	if m == nil || loc == nil {
 		return
 	}
+	tsType := &pgtype.Type{
+		Name:  "timestamp",
+		OID:   pgtype.TimestampOID,
+		Codec: &pgtype.TimestampCodec{ScanLocation: loc},
+	}
+	tstzType := &pgtype.Type{
+		Name:  "timestamptz",
+		OID:   pgtype.TimestamptzOID,
+		Codec: &pgtype.TimestamptzCodec{ScanLocation: loc},
+	}
+	tsRangeType := &pgtype.Type{
+		Name:  "tsrange",
+		OID:   pgtype.TsrangeOID,
+		Codec: &pgtype.RangeCodec{ElementType: tsType},
+	}
+	tstzRangeType := &pgtype.Type{
+		Name:  "tstzrange",
+		OID:   pgtype.TstzrangeOID,
+		Codec: &pgtype.RangeCodec{ElementType: tstzType},
+	}
+	tsMultiRangeType := &pgtype.Type{
+		Name:  "tsmultirange",
+		OID:   pgtype.TsmultirangeOID,
+		Codec: &pgtype.MultirangeCodec{ElementType: tsRangeType},
+	}
+	tstzMultiRangeType := &pgtype.Type{
+		Name:  "tstzmultirange",
+		OID:   pgtype.TstzmultirangeOID,
+		Codec: &pgtype.MultirangeCodec{ElementType: tstzRangeType},
+	}
+	m.RegisterTypes([]*pgtype.Type{
+		tsType,
+		tstzType,
+		tsRangeType,
+		tstzRangeType,
+		tsMultiRangeType,
+		tstzMultiRangeType,
+		{Name: "_timestamp", OID: pgtype.TimestampArrayOID, Codec: &pgtype.ArrayCodec{ElementType: tsType}},
+		{Name: "_timestamptz", OID: pgtype.TimestamptzArrayOID, Codec: &pgtype.ArrayCodec{ElementType: tstzType}},
+		{Name: "_tsrange", OID: pgtype.TsrangeArrayOID, Codec: &pgtype.ArrayCodec{ElementType: tsRangeType}},
+		{Name: "_tstzrange", OID: pgtype.TstzrangeArrayOID, Codec: &pgtype.ArrayCodec{ElementType: tstzRangeType}},
+	})
+}
+
+// openSqlDB 使用 pgx 打开连接并应用连接池与时区 ScanLocation。
+// DSN/时区配置非法才返回 error；Ping 软失败只告警，仍返回 *sql.DB。
+func openSqlDB(dsn string, p poolConfig, logLabel string, pingTimeout time.Duration) (sqlDb *sql.DB, err error) {
+	dsn = ensureDefaultQueryExecMode(dsn)
+	connConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	scanLoc, err := parseScanLocation(resolveConnTimezone(dsn, connConfig))
+	if err != nil {
+		return nil, err
+	}
+	var opts []stdlib.OptionOpenDB
+	if scanLoc != nil {
+		opts = append(opts, stdlib.OptionAfterConnect(func(_ context.Context, conn *pgx.Conn) error {
+			registerTimestampScanLocation(conn.TypeMap(), scanLoc)
+			return nil
+		}))
+	}
+	sqlDb = stdlib.OpenDB(*connConfig, opts...)
 	if p.MaxOpenConns > 0 {
 		sqlDb.SetMaxOpenConns(p.MaxOpenConns)
 	}

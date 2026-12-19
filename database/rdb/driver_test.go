@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -344,4 +345,164 @@ func TestNormalizeDBConfig_Timezone(t *testing.T) {
 		assertPGXTimezone(t, got.DSN, "")
 		assertPGXTimezone(t, got.SlaveDSN[0], "")
 	})
+}
+
+func TestParseScanLocation(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("load Asia/Shanghai: %v", err)
+	}
+	sample := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name       string
+		tz         string
+		wantNil    bool
+		wantOffset int
+		wantErr    bool
+	}{
+		{name: "empty", tz: "", wantNil: true},
+		{name: "iana shanghai", tz: "Asia/Shanghai", wantOffset: 8 * 3600},
+		{name: "utc lowercase", tz: "utc", wantOffset: 0},
+		{name: "localtime", tz: "localtime", wantOffset: func() int { _, off := sample.In(time.Local).Zone(); return off }()},
+		{name: "fixed +08:00", tz: "+08:00", wantOffset: 8 * 3600},
+		{name: "fixed -05:30", tz: "-05:30", wantOffset: -(5*3600 + 30*60)},
+		{name: "fixed +08", tz: "+08", wantOffset: 8 * 3600},
+		{name: "fixed +08:00:30", tz: "+08:00:30", wantOffset: 8*3600 + 30},
+		{name: "invalid iana", tz: "Mars/Phobos", wantErr: true},
+		{name: "invalid offset hour", tz: "+25:00", wantErr: true},
+		{name: "invalid offset min", tz: "+08:60", wantErr: true},
+		{name: "invalid offset single digit", tz: "+8", wantErr: true},
+		{name: "invalid offset extra parts", tz: "+08:00:00:00", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			loc, err := parseScanLocation(tc.tz)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseScanLocation(%q) expected error, got loc=%v", tc.tz, loc)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseScanLocation(%q) unexpected error: %v", tc.tz, err)
+			}
+			if tc.wantNil {
+				if loc != nil {
+					t.Fatalf("parseScanLocation(%q) = %v, want nil", tc.tz, loc)
+				}
+				return
+			}
+			if loc == nil {
+				t.Fatalf("parseScanLocation(%q) = nil, want non-nil", tc.tz)
+			}
+			if tc.tz == "Asia/Shanghai" && loc.String() != shanghai.String() {
+				t.Fatalf("loc=%q, want %q", loc.String(), shanghai.String())
+			}
+			_, off := sample.In(loc).Zone()
+			if off != tc.wantOffset {
+				t.Fatalf("parseScanLocation(%q) offset=%d, want %d", tc.tz, off, tc.wantOffset)
+			}
+		})
+	}
+}
+
+func TestRegisterTimestampScanLocation(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("load Asia/Shanghai: %v", err)
+	}
+
+	// 即使宿主机/进程 time.Local 是 UTC，注册后 timestamp 与 timestamptz 仍按 Asia/Shanghai 解码
+	origLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = origLocal })
+
+	m := pgtype.NewMap()
+	registerTimestampScanLocation(m, shanghai)
+
+	// 1. TIMESTAMP (WITHOUT TIME ZONE) 文本解码：墙钟按 Asia/Shanghai 解释，而非 UTC
+	var ts pgtype.Timestamp
+	if err := m.PlanScan(pgtype.TimestampOID, pgtype.TextFormatCode, &ts).Scan([]byte("2026-12-19 10:30:45"), &ts); err != nil {
+		t.Fatalf("scan timestamp text: %v", err)
+	}
+	if ts.Time.Location() != shanghai || ts.Time.Format(time.DateTime) != "2026-12-19 10:30:45" {
+		t.Fatalf("timestamp text got %v (%v), want 2026-12-19 10:30:45 Asia/Shanghai", ts.Time, ts.Time.Location())
+	}
+
+	// 2. TIMESTAMPTZ 文本解码：UTC 02:30:45 转到 Asia/Shanghai 10:30:45（不受 time.Local=UTC 影响）
+	var tstz pgtype.Timestamptz
+	if err := m.PlanScan(pgtype.TimestamptzOID, pgtype.TextFormatCode, &tstz).Scan([]byte("2026-12-19 02:30:45+00"), &tstz); err != nil {
+		t.Fatalf("scan timestamptz text: %v", err)
+	}
+	if tstz.Time.Location() != shanghai || tstz.Time.Format(time.DateTime) != "2026-12-19 10:30:45" {
+		t.Fatalf("timestamptz text got %v (%v), want 2026-12-19 10:30:45 Asia/Shanghai", tstz.Time, tstz.Time.Location())
+	}
+
+	// 3. 数组类型 _timestamp / _timestamptz 同样绑定新 Codec
+	var tsArr []time.Time
+	if err := m.PlanScan(pgtype.TimestampArrayOID, pgtype.TextFormatCode, &tsArr).Scan([]byte(`{"2026-12-19 10:30:45"}`), &tsArr); err != nil {
+		t.Fatalf("scan _timestamp: %v", err)
+	}
+	if len(tsArr) != 1 || tsArr[0].Location() != shanghai || tsArr[0].Format(time.DateTime) != "2026-12-19 10:30:45" {
+		t.Fatalf("_timestamp got %v", tsArr)
+	}
+
+	var tstzArr []time.Time
+	if err := m.PlanScan(pgtype.TimestamptzArrayOID, pgtype.TextFormatCode, &tstzArr).Scan([]byte(`{"2026-12-19 02:30:45+00"}`), &tstzArr); err != nil {
+		t.Fatalf("scan _timestamptz: %v", err)
+	}
+	if len(tstzArr) != 1 || tstzArr[0].Location() != shanghai || tstzArr[0].Format(time.DateTime) != "2026-12-19 10:30:45" {
+		t.Fatalf("_timestamptz got %v", tstzArr)
+	}
+
+	// 4. 确认 range / multirange / range array 均已重绑到新 ElementType
+	for _, oid := range []uint32{
+		pgtype.TsrangeOID, pgtype.TstzrangeOID,
+		pgtype.TsmultirangeOID, pgtype.TstzmultirangeOID,
+		pgtype.TsrangeArrayOID, pgtype.TstzrangeArrayOID,
+	} {
+		if _, ok := m.TypeForOID(oid); !ok {
+			t.Fatalf("expected OID %d registered", oid)
+		}
+	}
+}
+
+func TestOpenSqlDB_InvalidTimezoneFailsFast(t *testing.T) {
+	db, err := openSqlDB(
+		"postgres://u:p@127.0.0.1:1/db?sslmode=disable&timezone=Mars/Phobos",
+		poolConfig{},
+		"test/master",
+		500*time.Millisecond,
+	)
+	if err == nil {
+		if db != nil {
+			_ = db.Close()
+		}
+		t.Fatal("expected error for invalid timezone, got nil")
+	}
+}
+
+func TestOpenSqlDB_ValidTimezoneSoftPingKeepsInstance(t *testing.T) {
+	var warned bool
+	old := pingWarn
+	pingWarn = func(ctx context.Context, logLabel, dsn string, pingErr error) {
+		warned = true
+	}
+	defer func() { pingWarn = old }()
+
+	db, err := openSqlDB(
+		"postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1&timezone=Asia/Shanghai",
+		poolConfig{},
+		"test/master",
+		500*time.Millisecond,
+	)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if db == nil || !warned {
+		t.Fatalf("expected db non-nil and pingWarn called, got db=%v warned=%v", db, warned)
+	}
+	_ = db.Close()
 }
