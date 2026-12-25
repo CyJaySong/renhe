@@ -17,6 +17,9 @@ func WithTx(ctx context.Context, tx bun.Tx) context.Context {
 
 // TxFromContext 从 context 中提取事务（若存在）。
 func TxFromContext(ctx context.Context) (bun.Tx, bool) {
+	if ctx == nil {
+		return bun.Tx{}, false
+	}
 	tx, ok := ctx.Value(txCtxKey{}).(bun.Tx)
 	return tx, ok
 }
